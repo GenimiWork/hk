@@ -2,150 +2,85 @@
 <html lang="zh-Hant">
 <head>
     <meta charset="UTF-8">
-    <title>香港美元流動性研判終端 - 穩定版</title>
+    <title>香港美元流動性監控框架</title>
     <style>
-        body { font-family: 'Segoe UI', system-ui, sans-serif; background: #f0f4f8; padding: 20px; color: #1a202c; }
-        .container { max-width: 800px; margin: auto; }
-        .card { background: white; border-radius: 16px; padding: 24px; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1); }
-        .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #edf2f7; padding-bottom: 15px; margin-bottom: 20px; }
-        h2 { margin: 0; color: #2d3748; font-size: 1.5rem; }
-        .btn-refresh { background: #3182ce; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; }
-        .btn-refresh:hover { background: #2b6cb0; }
-        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
-        .metric { background: #f7fafc; padding: 16px; border-radius: 12px; border: 1px solid #e2e8f0; }
-        .metric label { display: block; font-size: 0.875rem; color: #718096; margin-bottom: 4px; }
-        .metric span { font-size: 1.5rem; font-weight: 700; color: #2d3748; }
-        .status-section { margin-top: 24px; padding: 20px; border-radius: 12px; font-weight: 600; line-height: 1.5; }
-        .normal { background: #f0fff4; color: #22543d; border: 1px solid #9ae6b4; }
-        .warning { background: #fff5f5; color: #822727; border: 1px solid #feb2b2; }
-        .loading-text { color: #4a5568; text-align: center; padding: 20px; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f4f7f9; padding: 20px; }
+        .card { background: white; border-radius: 12px; padding: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); max-width: 800px; margin: auto; }
+        h2 { color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 10px; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
+        .metric { padding: 15px; border-radius: 8px; background: #f8f9fa; border-left: 5px solid #3498db; }
+        .metric label { display: block; font-size: 14px; color: #7f8c8d; }
+        .metric span { font-size: 24px; font-weight: bold; color: #2c3e50; }
+        .status { margin-top: 20px; padding: 15px; border-radius: 8px; font-weight: bold; text-align: center; }
+        .warning { background: #ffeaa7; color: #d63031; }
+        .normal { background: #55efc4; color: #00b894; }
     </style>
 </head>
 <body>
 
-<div class="container">
-    <div class="card">
-        <div class="header">
-            <h2>🇭🇰 香港流動性監控</h2>
-            <button class="btn-refresh" onclick="fetchData()">手動刷新數據</button>
+<div class="card">
+    <h2>HKMA 實時數據監控 (研判框架)</h2>
+    <div id="loading">數據讀取中...</div>
+    <div class="grid" id="dashboard" style="display:none;">
+        <div class="metric">
+            <label>銀行體系總結餘 (Aggregate Balance)</label>
+            <span id="agg_balance">--</span> <small>百萬港元</small>
         </div>
-
-        <div id="loader" class="loading-text">正在嘗試多個代理伺服器連線中...</div>
-
-        <div id="content" style="display:none;">
-            <div class="grid">
-                <div class="metric">
-                    <label>銀行總結餘 (Aggregate Balance)</label>
-                    <span id="agg_balance">--</span> <small>M HKD</small>
-                </div>
-                <div class="metric">
-                    <label>1M HIBOR</label>
-                    <span id="hibor_1m">--</span> %
-                </div>
-                <div class="metric">
-                    <label>外匯基金票據 (EFBN)</label>
-                    <span id="efbn">--</span> <small>M HKD</small>
-                </div>
-                <div class="metric">
-                    <label>美港利差 (SOFR-HIBOR)</label>
-                    <span id="spread_val">--</span> %
-                </div>
-            </div>
-
-            <div style="margin-top: 20px; font-size: 0.9rem;">
-                <label>手動更新當前 SOFR (%): </label>
-                <input type="number" id="sofr_input" value="4.58" step="0.01" style="width: 60px;" onchange="analyze()">
-            </div>
-
-            <div id="status_box" class="status-section"></div>
+        <div class="metric">
+            <label>1個月 HIBOR (1M)</label>
+            <span id="hibor_1m">--</span> %
+        </div>
+        <div class="metric">
+            <label>3個月 HIBOR (3M)</label>
+            <span id="hibor_3m">--</span> %
+        </div>
+        <div class="metric">
+            <label>外匯基金票據總額 (EFBNs)</label>
+            <span id="efbn">--</span> <small>百萬港元</small>
         </div>
     </div>
+    <div id="status_box" class="status">正在分析流動性狀態...</div>
 </div>
 
 <script>
-let currentBalance = 0;
-let currentHibor = 0;
-
-// 備用代理列表，提高成功率
-const proxies = [
-    url => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
-    url => `https://corsproxy.io/?${encodeURIComponent(url)}`
-];
-
-async function fetchWithRetry(url) {
-    for (let proxyFn of proxies) {
-        try {
-            const response = await fetch(proxyFn(url));
-            if (!response.ok) continue;
-            const data = await response.json();
-            // allorigins 返回的是 string 格式的 contents，corsproxy 則是直接數據
-            return typeof data.contents === 'string' ? JSON.parse(data.contents) : data;
-        } catch (e) {
-            console.warn("代理嘗試失敗，切換中...");
-        }
-    }
-    throw new Error("所有代理連線失敗");
-}
-
 async function fetchData() {
-    document.getElementById('loader').style.display = 'block';
-    document.getElementById('content').style.display = 'none';
-    
-    const baseApi = "https://api.hkma.gov.hk/public/market-data-and-statistics/monthly-statistical-bulletin/monetary/daily-summary-monetary-base?pagesize=1";
-    const hiborApi = "https://api.hkma.gov.hk/public/market-data-and-statistics/monthly-statistical-bulletin/er-ir/hkd-ir-daily?pagesize=1";
-
     try {
-        const dataBase = await fetchWithRetry(baseApi);
-        const dataHibor = await fetchWithRetry(hiborApi);
+        // 1. 獲取貨幣基礎數據 (含總結餘)
+        const resBase = await fetch('https://api.hkma.gov.hk/public/market-data-and-statistics/monthly-statistical-bulletin/monetary/daily-summary-monetary-base?pagesize=1');
+        const baseData = await resBase.json();
+        const latestBase = baseData.result.records[0];
 
-        const baseRecord = dataBase.result.records[0];
-        const hiborRecord = dataHibor.result.records[0];
+        // 2. 獲取 HIBOR 數據
+        const resHibor = await fetch('https://api.hkma.gov.hk/public/market-data-and-statistics/monthly-statistical-bulletin/er-ir/hkd-ir-daily?pagesize=1');
+        const hiborData = await resHibor.json();
+        const latestHibor = hiborData.result.records[0];
 
-        currentBalance = baseRecord.close_agg_balance;
-        currentHibor = hiborRecord.hibor_1m;
+        // 更新 UI
+        const balance = latestBase.close_agg_balance;
+        document.getElementById('agg_balance').innerText = balance.toLocaleString();
+        document.getElementById('hibor_1m').innerText = latestHibor.hibor_1m;
+        document.getElementById('hibor_3m').innerText = latestHibor.hibor_3m;
+        document.getElementById('efbn').innerText = latestBase.efbn_outstanding.toLocaleString();
 
-        document.getElementById('agg_balance').innerText = currentBalance.toLocaleString();
-        document.getElementById('hibor_1m').innerText = currentHibor;
-        document.getElementById('efbn').innerText = baseRecord.efbn_outstanding.toLocaleString();
-        
-        document.getElementById('loader').style.display = 'none';
-        document.getElementById('content').style.display = 'block';
-        
-        analyze();
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('dashboard').style.display = 'grid';
+
+        // 3. 執行研判邏輯
+        const statusBox = document.getElementById('status_box');
+        if (balance < 50000) {
+            statusBox.innerText = "🚨 警告：總結餘低於 500 億，美元流動性趨緊，港息面臨上升壓力！";
+            statusBox.className = "status warning";
+        } else {
+            statusBox.innerText = "✅ 正常：總結餘充裕，流動性傳導平穩。";
+            statusBox.className = "status normal";
+        }
+
     } catch (error) {
-        document.getElementById('loader').innerText = "❌ 數據讀取超時。請確認網絡環境（部分公司網路會擋代理）或點擊上方按鈕重試。";
+        document.getElementById('loading').innerText = "數據抓取失敗，請檢查網絡連線。";
+        console.error(error);
     }
 }
 
-function analyze() {
-    const sofr = parseFloat(document.getElementById('sofr_input').value);
-    const spread = sofr - currentHibor;
-    const statusBox = document.getElementById('status_box');
-    document.getElementById('spread_val').innerText = spread.toFixed(2);
-
-    let report = "";
-    let warning = false;
-
-    // 研判邏輯應用
-    if (currentBalance < 50000) {
-        report += `🔸 總結餘 (${currentBalance}M) 低於警戒線，香港市場美元供給收縮中。 `;
-        warning = true;
-    } else {
-        report += `🔹 銀行體系結餘充裕。 `;
-    }
-
-    if (spread > 1.0) {
-        report += `⚠️ 美港利差 (${spread.toFixed(2)}%) 過大，觸發套利資金流出，美元流動性承壓。`;
-        warning = true;
-    } else {
-        report += `✅ 利差受控，港元匯率支撐穩定。`;
-    }
-
-    statusBox.innerHTML = `<strong>研判結論：</strong><br>${report}`;
-    statusBox.className = warning ? "status-section warning" : "status-section normal";
-}
-
-// 初始載入
 fetchData();
 </script>
 
